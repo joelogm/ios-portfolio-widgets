@@ -122,7 +122,7 @@ async function createWidget() {
 
   leftCol.addSpacer(1.5);
 
-  const ratioLabel = leftCol.addText(`부채비율 ${d.debtRatio || "25.9%"}`);
+  const ratioLabel = leftCol.addText(`부채비율 ${d.debtRatio || "0.0%"}`);
   ratioLabel.font = Font.systemFont(8.5);
   ratioLabel.textColor = new Color("#8E8E93");
 
@@ -295,6 +295,7 @@ async function fetchSheetData() {
     let totalInvestedVal = 0;
     let netAssetVal = 0;
     let debtVal = 0;
+    let debtParsed = false;
     let ytdReturnStr = "";
     let ytdProfitStr = "";
     let itdReturnStr = "";
@@ -458,10 +459,19 @@ async function fetchSheetData() {
             if (m > 10000000) { totalInvestedVal = m; break; }
           }
         }
-        if ((cell === "부채" || cell === "Debt") && debtVal === 0) {
-          for (let k = c + 1; k < Math.min(row.length, c + 5); k++) {
-            const m = Math.abs(parseMoney(row[k]));
-            if (m > 1000000) { debtVal = m; break; }
+        if ((cell === "부채" || cell === "Debt") && !debtParsed) {
+          for (let k = c + 1; k < Math.min(row.length, c + 4); k++) {
+            const rawCell = (row[k] || "").trim();
+            if (!rawCell) continue;
+            if (rawCell.includes("로드") || rawCell.includes("%")) break;
+            const cleaned = rawCell.replace(/[₩,\s]/g, "");
+            const parsed = parseFloat(cleaned);
+            if (!isNaN(parsed)) {
+              debtParsed = true;
+              // Negative balance = debt (e.g., minus loan); 0 or positive = cash, not debt.
+              debtVal = parsed < 0 ? Math.abs(parsed) : 0;
+            }
+            break;
           }
         }
         if ((cell === "Equity" || cell === "총합") && netAssetVal === 0) {
@@ -489,18 +499,23 @@ async function fetchSheetData() {
       return getSafeFallback();
     }
 
-    let debtRatioStr = fallback.debtRatio;
-    if (netAssetVal > 0 && debtVal > 0) {
-      const r = (debtVal / netAssetVal) * 100;
-      debtRatioStr = `${r.toFixed(1)}%`;
-    } else if (cached && cached.debtRatio) {
+    let debtStr = "0.0M";
+    let debtRatioStr = "0.0%";
+    if (debtParsed) {
+      debtStr = `${(debtVal / 1e6).toFixed(1)}M`;
+      debtRatioStr = netAssetVal > 0 ? `${((debtVal / netAssetVal) * 100).toFixed(1)}%` : "0.0%";
+    } else if (cached && cached.debt && cached.debtRatio) {
+      debtStr = cached.debt;
       debtRatioStr = cached.debtRatio;
+    } else {
+      debtStr = fallback.debt;
+      debtRatioStr = fallback.debtRatio;
     }
 
     const result = {
       totalInvested: formatAmountM(totalInvestedVal),
       netAsset: formatAmountM(netAssetVal),
-      debt: debtVal > 0 ? `${(debtVal / 1e6).toFixed(1)}M` : (cached && cached.debt ? cached.debt : fallback.debt),
+      debt: debtStr,
       debtRatio: debtRatioStr,
       ytdReturn: ytdReturnStr || (cached && cached.ytdReturn ? cached.ytdReturn : fallback.ytdReturn),
       ytdProfit: ytdProfitStr || (cached && cached.ytdProfit ? cached.ytdProfit : fallback.ytdProfit),
