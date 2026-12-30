@@ -265,44 +265,46 @@ async function fetchSheetData() {
   }
 
   try {
-    const cacheBuster = (SHEET_CSV_URL.includes("?") ? "&" : "?") + "_t=" + Date.now();
-    const req = new Request(SHEET_CSV_URL + cacheBuster);
-    req.timeoutInterval = 8;
-    req.headers = {
-      "Cache-Control": "no-cache, no-store, must-revalidate",
-      "Pragma": "no-cache",
-      "Expires": "0"
-    };
+    let bestFallbackDebt = null;
+    for (let attempt = 0; attempt < 2; attempt++) {
+      const cacheBuster = (SHEET_CSV_URL.includes("?") ? "&" : "?") + "_t=" + Date.now() + "_" + attempt;
+      const req = new Request(SHEET_CSV_URL + cacheBuster);
+      req.timeoutInterval = 8;
+      req.headers = {
+        "Cache-Control": "no-cache, no-store, must-revalidate",
+        "Pragma": "no-cache",
+        "Expires": "0"
+      };
 
-    const csv = await req.loadString();
-    if (!csv || csv.includes("Unauthorized") || csv.includes("<!DOCTYPE html>")) {
-      return getSafeFallback();
-    }
-
-    const lines = csv.split(/\r?\n/).map(line => {
-      const row = [];
-      let inQuotes = false, cur = "";
-      for (let i = 0; i < line.length; i++) {
-        const c = line[i];
-        if (c === '"') { inQuotes = !inQuotes; }
-        else if (c === ',' && !inQuotes) { row.push(cur.trim()); cur = ""; }
-        else { cur += c; }
+      const csv = await req.loadString();
+      if (!csv || csv.includes("Unauthorized") || csv.includes("<!DOCTYPE html>")) {
+        continue;
       }
-      row.push(cur.trim());
-      return row;
-    });
 
-    let totalInvestedVal = 0;
-    let netAssetVal = 0;
-    let debtVal = 0;
-    let debtParsed = false;
-    let ytdReturnStr = "";
-    let ytdProfitStr = "";
-    let itdReturnStr = "";
-    let itdProfitStr = "";
-    let itdProfitVal = 0;
-    let ytdBaseProfitVal = 0;
-    const alloc = {};
+      const lines = csv.split(/\r?\n/).map(line => {
+        const row = [];
+        let inQuotes = false, cur = "";
+        for (let i = 0; i < line.length; i++) {
+          const c = line[i];
+          if (c === '"') { inQuotes = !inQuotes; }
+          else if (c === ',' && !inQuotes) { row.push(cur.trim()); cur = ""; }
+          else { cur += c; }
+        }
+        row.push(cur.trim());
+        return row;
+      });
+
+      let totalInvestedVal = 0;
+      let netAssetVal = 0;
+      let debtVal = 0;
+      let debtParsed = false;
+      let ytdReturnStr = "";
+      let ytdProfitStr = "";
+      let itdReturnStr = "";
+      let itdProfitStr = "";
+      let itdProfitVal = 0;
+      let ytdBaseProfitVal = 0;
+      const alloc = {};
 
     // 1. Time-series performance table (headers: 날짜, 순자산, YTD 수익률, YTD 수익, 수익률, 수익)
     for (let r = 0; r < lines.length; r++) {
@@ -496,7 +498,10 @@ async function fetchSheetData() {
     const isDataValid = (netAssetVal > 10000000) && (totalInvestedVal > 10000000) && allocHasValidValues;
 
     if (!isDataValid) {
-      return getSafeFallback();
+      if (debtParsed) {
+        bestFallbackDebt = { debtVal, netAssetVal };
+      }
+      continue;
     }
 
     let debtStr = "0.0M";
@@ -532,6 +537,24 @@ async function fetchSheetData() {
     }
 
     return result;
+    }
+
+    // Both attempts hit incomplete/loading data; still apply freshly parsed Debt so stale debt isn't shown.
+    const safe = Object.assign({}, getSafeFallback());
+    if (bestFallbackDebt !== null) {
+      const fbNet = bestFallbackDebt.netAssetVal > 10000000
+        ? bestFallbackDebt.netAssetVal
+        : parseMoney(String(safe.netAsset || "").replace(/M$/i, "")) * 1e6;
+      safe.debt = `${(bestFallbackDebt.debtVal / 1e6).toFixed(1)}M`;
+      safe.debtRatio = fbNet > 0 ? `${((bestFallbackDebt.debtVal / fbNet) * 100).toFixed(1)}%` : "0.0%";
+      if (fm) {
+        try {
+          if (docCachePath) fm.writeString(docCachePath, JSON.stringify(safe));
+          if (cachePath) fm.writeString(cachePath, JSON.stringify(safe));
+        } catch (e) {}
+      }
+    }
+    return safe;
   } catch (e) {
     return getSafeFallback();
   }
